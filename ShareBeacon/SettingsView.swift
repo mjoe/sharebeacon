@@ -553,7 +553,7 @@ private struct ShareEditorView: View {
                     Text("Any").tag(LinkExpectation.any)
                     Text("Wired").tag(LinkExpectation.wired)
                 }
-                .help("A share that expects a wired link is flagged when macOS routes it over Wi-Fi or another interface")
+                .help("A share that expects a wired link is flagged when macOS routes it over Wi-Fi or a VPN")
 
                 if let errorMessage {
                     Text(errorMessage)

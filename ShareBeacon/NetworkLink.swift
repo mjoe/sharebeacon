@@ -1,7 +1,7 @@
 import CoreWLAN
 import Darwin
 import Foundation
-import SystemConfiguration
+import Network
 
 /// The kind of interface the route to a share's host leaves the Mac through.
 enum NetworkLinkKind: String, Sendable {
@@ -66,30 +66,39 @@ struct NetworkLink: Equatable, Sendable {
         return "\(bitsPerSecond / 1_000_000) Mb/s"
     }
 
-    /// Classifies an interface from its BSD name and its System Configuration type.
-    static func kind(interfaceName: String, systemType: String?) -> NetworkLinkKind {
+    /// Classifies an interface from its BSD name and the type Network.framework reports.
+    ///
+    /// A missing type stays `.other`. Callers treat that as unknown, not as a mismatch.
+    static func kind(
+        interfaceName: String,
+        interfaceType: NWInterface.InterfaceType?
+    ) -> NetworkLinkKind {
         let tunnelPrefixes = ["utun", "ipsec", "ppp", "tun", "tap", "wg"]
         if tunnelPrefixes.contains(where: interfaceName.hasPrefix) {
             return .tunnel
         }
-        switch systemType {
-        case "IEEE80211": return .wifi
-        case "Ethernet": return .wired
-        default: return .other
+        switch interfaceType {
+        case .wiredEthernet: return .wired
+        case .wifi: return .wifi
+        case .cellular, .loopback, .other, nil: return .other
+        @unknown default: return .other
         }
     }
 }
 
-/// Which link a share is expected to use. A share that expects a wired link is
-/// flagged when macOS routes it through anything else.
+/// Which link a share is expected to use. A wired expectation is flagged only
+/// when the route is known to be Wi-Fi or a VPN.
 enum LinkExpectation: String, Codable, CaseIterable, Sendable {
     case any
     case wired
 
-    /// An unknown link is never flagged, because nothing can be said about it.
+    /// An unknown or unclassified link is not a mismatch.
     func isSatisfied(by link: NetworkLink?) -> Bool {
         guard self == .wired, let link else { return true }
-        return link.kind == .wired
+        switch link.kind {
+        case .wifi, .tunnel: return false
+        case .wired, .other: return true
+        }
     }
 }
 
@@ -118,7 +127,7 @@ struct SystemNetworkLinkResolver: NetworkLinkResolving {
     private static func link(interfaceName: String, baudRate: UInt64) -> NetworkLink {
         let kind = NetworkLink.kind(
             interfaceName: interfaceName,
-            systemType: systemInterfaceTypes()[interfaceName]
+            interfaceType: interfaceType(for: interfaceName)
         )
         let bitsPerSecond: UInt64
         if kind == .wifi {
@@ -129,6 +138,12 @@ struct SystemNetworkLinkResolver: NetworkLinkResolving {
                 ?? usableBaudRate(baudRate)
         }
         return NetworkLink(interfaceName: interfaceName, kind: kind, bitsPerSecond: bitsPerSecond)
+    }
+
+    /// Network.framework has no lookup by BSD name. An address literal may name
+    /// the interface after `%`, which is enough to read its type.
+    private static func interfaceType(for name: String) -> NWInterface.InterfaceType? {
+        IPv4Address("127.0.0.1%\(name)")?.interface?.type
     }
 
     /// The negotiated speed of an interface.
@@ -287,17 +302,5 @@ struct SystemNetworkLinkResolver: NetworkLinkResolving {
               megabits > 0
         else { return 0 }
         return UInt64(megabits * 1_000_000)
-    }
-
-    private static func systemInterfaceTypes() -> [String: String] {
-        guard let interfaces = SCNetworkInterfaceCopyAll() as? [SCNetworkInterface] else { return [:] }
-        var types: [String: String] = [:]
-        for interface in interfaces {
-            guard let name = SCNetworkInterfaceGetBSDName(interface) as String?,
-                  let type = SCNetworkInterfaceGetInterfaceType(interface) as String?
-            else { continue }
-            types[name] = type
-        }
-        return types
     }
 }

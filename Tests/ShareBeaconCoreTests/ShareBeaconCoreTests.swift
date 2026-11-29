@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Synchronization
 import Testing
 @testable import ShareBeaconCore
@@ -455,12 +456,15 @@ struct ShareBeaconCoreTests {
 
 @Suite("Network link")
 struct NetworkLinkTests {
-    @Test("interfaces are classified by type, tunnels by name")
+    @Test("interfaces are classified by Network type, tunnels by name")
     func interfacesAreClassified() {
-        #expect(NetworkLink.kind(interfaceName: "en8", systemType: "Ethernet") == .wired)
-        #expect(NetworkLink.kind(interfaceName: "en0", systemType: "IEEE80211") == .wifi)
-        #expect(NetworkLink.kind(interfaceName: "utun4", systemType: nil) == .tunnel)
-        #expect(NetworkLink.kind(interfaceName: "bridge0", systemType: "Bridge") == .other)
+        #expect(NetworkLink.kind(interfaceName: "en8", interfaceType: .wiredEthernet) == .wired)
+        #expect(NetworkLink.kind(interfaceName: "en0", interfaceType: .wifi) == .wifi)
+        #expect(NetworkLink.kind(interfaceName: "utun4", interfaceType: .other) == .tunnel)
+        #expect(NetworkLink.kind(interfaceName: "bridge0", interfaceType: .wiredEthernet) == .wired)
+        #expect(NetworkLink.kind(interfaceName: "lo0", interfaceType: .loopback) == .other)
+        #expect(NetworkLink.kind(interfaceName: "gif0", interfaceType: .other) == .other)
+        #expect(NetworkLink.kind(interfaceName: "unknown", interfaceType: nil) == .other)
     }
 
     @Test("wired label carries the link speed")
@@ -507,11 +511,22 @@ struct NetworkLinkTests {
     @Test("a wired expectation flags only a known non-wired link")
     func wiredExpectationFlagsNonWiredLinks() {
         let wifi = NetworkLink(interfaceName: "en0", kind: .wifi, bitsPerSecond: 0)
+        let vpn = NetworkLink(interfaceName: "utun4", kind: .tunnel, bitsPerSecond: 0)
         let cable = NetworkLink(interfaceName: "en8", kind: .wired, bitsPerSecond: 0)
+        let unknown = NetworkLink(interfaceName: "gif0", kind: .other, bitsPerSecond: 0)
         #expect(!LinkExpectation.wired.isSatisfied(by: wifi))
+        #expect(!LinkExpectation.wired.isSatisfied(by: vpn))
         #expect(LinkExpectation.wired.isSatisfied(by: cable))
+        #expect(LinkExpectation.wired.isSatisfied(by: unknown))
         #expect(LinkExpectation.wired.isSatisfied(by: nil))
         #expect(LinkExpectation.any.isSatisfied(by: wifi))
+    }
+
+    @Test("a wired expectation accepts a wired bridge")
+    func wiredExpectationAcceptsWiredBridge() {
+        let bridge = NetworkLink(interfaceName: "bridge0", kind: .wired, bitsPerSecond: 0)
+
+        #expect(LinkExpectation.wired.isSatisfied(by: bridge))
     }
 
     @Test("a stored share without a link expectation accepts any link")
