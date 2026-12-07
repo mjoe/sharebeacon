@@ -461,6 +461,7 @@ struct NetworkLinkTests {
         #expect(NetworkLink.kind(interfaceName: "en0", systemType: "IEEE80211") == .wifi)
         #expect(NetworkLink.kind(interfaceName: "utun4", systemType: nil) == .tunnel)
         #expect(NetworkLink.kind(interfaceName: "bridge0", systemType: "Bridge") == .other)
+        #expect(NetworkLink.kind(interfaceName: "bridge0", systemType: "Bridge", displayName: "Thunderbolt Bridge") == .wired)
     }
 
     @Test("wired label carries the link speed")

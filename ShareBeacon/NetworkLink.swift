@@ -66,8 +66,13 @@ struct NetworkLink: Equatable, Sendable {
         return "\(bitsPerSecond / 1_000_000) Mb/s"
     }
 
-    /// Classifies an interface from its BSD name and its System Configuration type.
-    static func kind(interfaceName: String, systemType: String?) -> NetworkLinkKind {
+    /// Classifies an interface from its BSD name, its System Configuration
+    /// type and, for a bridge, its display name.
+    static func kind(
+        interfaceName: String,
+        systemType: String?,
+        displayName: String? = nil
+    ) -> NetworkLinkKind {
         let tunnelPrefixes = ["utun", "ipsec", "ppp", "tun", "tap", "wg"]
         if tunnelPrefixes.contains(where: interfaceName.hasPrefix) {
             return .tunnel
@@ -75,6 +80,11 @@ struct NetworkLink: Equatable, Sendable {
         switch systemType {
         case "IEEE80211": return .wifi
         case "Ethernet": return .wired
+        case "Bridge" where displayName?.contains("Thunderbolt") == true:
+            // Thunderbolt Bridge is a cable like any other. It arrives as a
+            // bridge over the Thunderbolt ports instead of as an Ethernet
+            // adapter of its own, so the bridge itself is the wired link.
+            return .wired
         default: return .other
         }
     }
@@ -116,9 +126,11 @@ struct SystemNetworkLinkResolver: NetworkLinkResolving {
     }
 
     private static func link(interfaceName: String, baudRate: UInt64) -> NetworkLink {
+        let system = systemInterfaces()[interfaceName]
         let kind = NetworkLink.kind(
             interfaceName: interfaceName,
-            systemType: systemInterfaceTypes()[interfaceName]
+            systemType: system?.type,
+            displayName: system?.displayName
         )
         let bitsPerSecond: UInt64
         if kind == .wifi {
@@ -289,15 +301,16 @@ struct SystemNetworkLinkResolver: NetworkLinkResolving {
         return UInt64(megabits * 1_000_000)
     }
 
-    private static func systemInterfaceTypes() -> [String: String] {
+    private static func systemInterfaces() -> [String: (type: String?, displayName: String?)] {
         guard let interfaces = SCNetworkInterfaceCopyAll() as? [SCNetworkInterface] else { return [:] }
-        var types: [String: String] = [:]
+        var result: [String: (type: String?, displayName: String?)] = [:]
         for interface in interfaces {
-            guard let name = SCNetworkInterfaceGetBSDName(interface) as String?,
-                  let type = SCNetworkInterfaceGetInterfaceType(interface) as String?
-            else { continue }
-            types[name] = type
+            guard let name = SCNetworkInterfaceGetBSDName(interface) as String? else { continue }
+            result[name] = (
+                SCNetworkInterfaceGetInterfaceType(interface) as String?,
+                SCNetworkInterfaceGetLocalizedDisplayName(interface) as String?
+            )
         }
-        return types
+        return result
     }
 }
