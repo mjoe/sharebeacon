@@ -106,6 +106,21 @@ enum LinkExpectation: String, Codable, CaseIterable, Sendable {
 protocol NetworkLinkResolving: Sendable {
     func link(toHost host: String) -> NetworkLink?
     func link(forInterface name: String) -> NetworkLink?
+    /// Up wired interfaces with an IPv4 address, for checking whether a host
+    /// would answer over a cable the routing table does not prefer.
+    func wiredIPv4Interfaces() -> [(interfaceName: String, ipv4Address: String)]
+    /// Whether `host:port` answers a TCP connect bound to a local IPv4 address.
+    func canReach(host: String, port: UInt16, fromIPv4Address: String, timeout: TimeInterval) -> Bool
+}
+
+/// Whether it is worth probing for a cable path. The session runs over
+/// something else and a new connection would not take a cable either, so
+/// the usual cable hint cannot fire.
+enum CableReachability {
+    static func shouldProbe(link: NetworkLink?, preferred: NetworkLink?) -> Bool {
+        guard let link, link.kind != .wired else { return false }
+        return preferred?.kind != .wired
+    }
 }
 
 /// Asks the routing table which interface reaches a host.
@@ -123,6 +138,98 @@ struct SystemNetworkLinkResolver: NetworkLinkResolving {
     func link(forInterface name: String) -> NetworkLink? {
         guard let speed = Self.linkSpeeds()[name] else { return nil }
         return Self.link(interfaceName: name, baudRate: speed)
+    }
+
+    func wiredIPv4Interfaces() -> [(interfaceName: String, ipv4Address: String)] {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0, let list else { return [] }
+        defer { freeifaddrs(list) }
+
+        let systems = Self.systemInterfaces()
+        var result: [(interfaceName: String, ipv4Address: String)] = []
+        var cursor: UnsafeMutablePointer<ifaddrs>? = list
+        while let current = cursor {
+            cursor = current.pointee.ifa_next
+            guard let socketAddress = current.pointee.ifa_addr,
+                  Int32(socketAddress.pointee.sa_family) == AF_INET
+            else { continue }
+            let name = String(cString: current.pointee.ifa_name)
+            var storage = sockaddr_storage()
+            memcpy(&storage, socketAddress, Int(socketAddress.pointee.sa_len))
+            guard let address = Self.ipv4String(&storage), address != "127.0.0.1" else { continue }
+            let system = systems[name]
+            let kind = NetworkLink.kind(
+                interfaceName: name,
+                systemType: system?.type,
+                displayName: system?.displayName
+            )
+            if kind == .wired {
+                result.append((interfaceName: name, ipv4Address: address))
+            }
+        }
+        return result.sorted { $0.interfaceName < $1.interfaceName }
+    }
+
+    func canReach(host: String, port: UInt16, fromIPv4Address: String, timeout: TimeInterval) -> Bool {
+        guard let destination = Self.ipv4SocketAddress(host: host, port: port),
+              var source = Self.ipv4SocketAddress(host: fromIPv4Address, port: 0)
+        else { return false }
+
+        let descriptor = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+        guard descriptor >= 0 else { return false }
+        defer { close(descriptor) }
+
+        let bound = withUnsafePointer(to: &source) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bound == 0 else { return false }
+
+        let flags = fcntl(descriptor, F_GETFL, 0)
+        guard flags >= 0 else { return false }
+        _ = fcntl(descriptor, F_SETFL, flags | O_NONBLOCK)
+
+        var target = destination
+        let connected = withUnsafePointer(to: &target) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        if connected == 0 { return true }
+        guard errno == EINPROGRESS else { return false }
+
+        var request = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
+        guard poll(&request, 1, Int32(timeout * 1_000)) > 0 else { return false }
+
+        var error: Int32 = 0
+        var length = socklen_t(MemoryLayout<Int32>.size)
+        guard getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &error, &length) == 0 else { return false }
+        return error == 0
+    }
+
+    private static func ipv4String(_ storage: UnsafeMutablePointer<sockaddr_storage>) -> String? {
+        var address = storage.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+        var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+        guard inet_ntop(AF_INET, &address, &buffer, socklen_t(buffer.count)) != nil else { return nil }
+        let bytes = buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    private static func ipv4SocketAddress(host: String, port: UInt16) -> sockaddr_in? {
+        var hints = addrinfo()
+        hints.ai_family = AF_INET
+        hints.ai_socktype = SOCK_STREAM
+        var result: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(host, nil, &hints, &result) == 0, let result else { return nil }
+        defer { freeaddrinfo(result) }
+        guard let address = result.pointee.ai_addr else { return nil }
+
+        var socketAddress = sockaddr_in()
+        let count = min(Int(result.pointee.ai_addrlen), MemoryLayout<sockaddr_in>.size)
+        memcpy(&socketAddress, address, count)
+        socketAddress.sin_port = port.bigEndian
+        return socketAddress
     }
 
     private static func link(interfaceName: String, baudRate: UInt64) -> NetworkLink {

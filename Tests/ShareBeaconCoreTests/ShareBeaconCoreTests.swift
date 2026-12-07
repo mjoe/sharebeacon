@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Synchronization
 import Testing
@@ -513,6 +514,61 @@ struct NetworkLinkTests {
         #expect(LinkExpectation.wired.isSatisfied(by: cable))
         #expect(LinkExpectation.wired.isSatisfied(by: nil))
         #expect(LinkExpectation.any.isSatisfied(by: wifi))
+    }
+
+    @Test("cable reachability is probed only when neither path is wired")
+    func cableReachabilityProbesOnlyWhenNothingWired() {
+        let wifi = NetworkLink(interfaceName: "en1", kind: .wifi, bitsPerSecond: 0)
+        let cable = NetworkLink(interfaceName: "en0", kind: .wired, bitsPerSecond: 0)
+        #expect(CableReachability.shouldProbe(link: wifi, preferred: wifi))
+        #expect(CableReachability.shouldProbe(link: wifi, preferred: nil))
+        #expect(!CableReachability.shouldProbe(link: cable, preferred: wifi))
+        #expect(!CableReachability.shouldProbe(link: wifi, preferred: cable))
+        #expect(!CableReachability.shouldProbe(link: nil, preferred: wifi))
+    }
+
+    @Test("wired interface addresses only list wired interfaces")
+    func wiredInterfaceAddressesAreWired() {
+        let resolver = SystemNetworkLinkResolver()
+        for candidate in resolver.wiredIPv4Interfaces() {
+            #expect(resolver.link(forInterface: candidate.interfaceName)?.kind == .wired)
+            #expect(candidate.ipv4Address != "127.0.0.1")
+        }
+    }
+
+    @Test("a bound connect reaches a listener and refuses a closed port")
+    func boundConnectReachesListener() {
+        let descriptor = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+        #expect(descriptor >= 0)
+        guard descriptor >= 0 else { return }
+
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        address.sin_port = 0
+        let bound = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        #expect(bound == 0)
+        #expect(listen(descriptor, 4) == 0)
+
+        var learned = sockaddr_in()
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let named = withUnsafeMutablePointer(to: &learned) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                getsockname(descriptor, $0, &length)
+            }
+        }
+        #expect(named == 0)
+        let port = UInt16(bigEndian: learned.sin_port)
+
+        let resolver = SystemNetworkLinkResolver()
+        #expect(resolver.canReach(host: "127.0.0.1", port: port, fromIPv4Address: "127.0.0.1", timeout: 2))
+        close(descriptor)
+        #expect(!resolver.canReach(host: "127.0.0.1", port: port, fromIPv4Address: "127.0.0.1", timeout: 2))
     }
 
     @Test("a stored share without a link expectation accepts any link")

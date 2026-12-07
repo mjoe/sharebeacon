@@ -7,7 +7,10 @@ import Synchronization
 private typealias ShareStatusEntry = (
     link: NetworkLink?,
     preferred: NetworkLink?,
-    probe: VolumeProbe
+    probe: VolumeProbe,
+    /// A wired interface the host also answers over, when the route does not
+    /// prefer it. Nil unless the cable probe ran and succeeded.
+    cableReachable: NetworkLink?
 )
 
 private actor MountOperationRunner {
@@ -96,6 +99,9 @@ final class SMBShareManager: NSObject {
     @ObservationIgnored private var wakeTask: Task<Void, Never>?
     @ObservationIgnored private var operations: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var adoptedMountPoints: [UUID: String] = [:]
+    /// Shares whose host also answers over a cable the route does not prefer.
+    /// Remembered only so the hint is logged once per change.
+    @ObservationIgnored private var cableReachableLinks: [UUID: NetworkLink] = [:]
     @ObservationIgnored private var manuallyUnmounted: Set<UUID> = []
     /// Mounts started by `repair`. They keep the repair cooldown; a mount the
     /// user asks for clears it.
@@ -234,6 +240,7 @@ final class SMBShareManager: NSObject {
         }
         shares.removeAll { $0.id == share.id }
         states[share.id] = nil
+        cableReachableLinks[share.id] = nil
         saveShares()
         appendLog("Removed \(share.name).")
     }
@@ -341,6 +348,7 @@ final class SMBShareManager: NSObject {
                     routes[target.id] = (link, preferred)
                 }
                 let resolvedRoutes = routes
+                let wiredInterfaces = resolver.wiredIPv4Interfaces()
                 // Probes block for up to the timeout each. Run them together,
                 // so one hung share does not delay the health of the others.
                 let collected = Mutex<[UUID: ShareStatusEntry]>([:])
@@ -348,8 +356,25 @@ final class SMBShareManager: NSObject {
                     let target = targets[index]
                     let probe = VolumeProber.probe(path: target.path)
                     let route = resolvedRoutes[target.id]
+                    var cableReachable: NetworkLink?
+                    if CableReachability.shouldProbe(link: route?.link, preferred: route?.preferred),
+                       let sessionLink = route?.link {
+                        // The route prefers something else, but the host might
+                        // still answer over a cable. Ask on that interface.
+                        for candidate in wiredInterfaces where candidate.interfaceName != sessionLink.interfaceName {
+                            if resolver.canReach(
+                                host: target.host,
+                                port: 445,
+                                fromIPv4Address: candidate.ipv4Address,
+                                timeout: 1.5
+                            ) {
+                                cableReachable = resolver.link(forInterface: candidate.interfaceName)
+                                break
+                            }
+                        }
+                    }
                     collected.withLock {
-                        $0[target.id] = (route?.link, route?.preferred, probe)
+                        $0[target.id] = (route?.link, route?.preferred, probe, cableReachable)
                     }
                 }
                 return collected.withLock { $0 }
@@ -379,6 +404,11 @@ final class SMBShareManager: NSObject {
             preferredLinks[share.id] = entry.preferred
             if !couldMove && canMoveToCable(share) {
                 appendLog("A cable reaches \(share.host), but \(share.name) still runs over \(entry.link?.label ?? "another link"); remount to move it.")
+            }
+            let wasCableReachable = cableReachableLinks[share.id]
+            cableReachableLinks[share.id] = entry.cableReachable
+            if wasCableReachable == nil, let cable = entry.cableReachable {
+                appendLog("\(share.name) runs over \(entry.link?.label ?? "another link"), but \(share.host) is also reachable via \(cable.interfaceName) (\(cable.label)).")
             }
 
             switch entry.probe {
