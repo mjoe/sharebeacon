@@ -12,9 +12,11 @@ Options:
   --build-number NUMBER   Override the generated build number
   -h, --help              Show this help
 
-Notarization uses either an App Store Connect API key or an Apple ID:
+Notarization uses an App Store Connect API key, an Apple ID, or a stored
+keychain profile:
   NOTARY_KEY_ID, NOTARY_ISSUER, NOTARY_KEY_PATH
   or NOTARY_APPLE_ID, NOTARY_PASSWORD, NOTARY_TEAM_ID
+  or NOTARY_KEYCHAIN_PROFILE (from notarytool store-credentials)
 EOF
 }
 
@@ -140,9 +142,13 @@ if ((NOTARIZE)); then
       --password "${NOTARY_PASSWORD}" \
       --team-id "${NOTARY_TEAM_ID}" \
       --wait
+  elif [[ -n "${NOTARY_KEYCHAIN_PROFILE:-}" ]]; then
+    xcrun notarytool submit "${ZIP_PATH}" \
+      --keychain-profile "${NOTARY_KEYCHAIN_PROFILE}" \
+      --wait
   else
     printf '%s\n' \
-      "Set NOTARY_KEY_ID, NOTARY_ISSUER and NOTARY_KEY_PATH, or NOTARY_APPLE_ID, NOTARY_PASSWORD and NOTARY_TEAM_ID." >&2
+      "Set NOTARY_KEY_ID, NOTARY_ISSUER and NOTARY_KEY_PATH, NOTARY_APPLE_ID, NOTARY_PASSWORD and NOTARY_TEAM_ID, or NOTARY_KEYCHAIN_PROFILE." >&2
     exit 2
   fi
 
