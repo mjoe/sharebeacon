@@ -110,7 +110,12 @@ struct FinderSidebarRepairer: FinderSidebarRepairing {
 
     private func resolvedPath(of item: LSSharedFileListItem) -> String? {
         var error: Unmanaged<CFError>?
-        let resolved = LSSharedFileListItemCopyResolvedURL(item, 0, &error)?
+        // A missing flag mounts the favorite. That runs on the main thread,
+        // waits out a dead server, and shows the system connection alert.
+        let flags = LSSharedFileListResolutionFlags(
+            kLSSharedFileListNoUserInteraction | kLSSharedFileListDoNotMountVolumes
+        )
+        let resolved = LSSharedFileListItemCopyResolvedURL(item, flags, &error)?
             .takeUnretainedValue() as URL?
         return resolved?.standardizedFileURL.path
     }
