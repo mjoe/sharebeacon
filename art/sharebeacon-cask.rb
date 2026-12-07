@@ -9,8 +9,8 @@
 # Commit message: `sharebeacon <version> (new cask)`
 
 cask "sharebeacon" do
-  version "1.1"
-  sha256 "d8b3e5d30ca86b0eeb554beedc6c01b0fca3ed57c41e21c44d92ae13e91986b5"
+  version "1.2"
+  sha256 "4e09e1c2e0f5266beb0cb0ee77db79a96ff05975ca5d91fcf056a5a1fe71b50b"
 
   url "https://github.com/mjoe/sharebeacon/releases/download/v#{version}/ShareBeacon-#{version}.zip"
   name "ShareBeacon"
